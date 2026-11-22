@@ -1,5 +1,6 @@
 import os
 import io
+from urllib.parse import unquote
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 import streamlit as st
@@ -447,20 +448,32 @@ def upload_file_to_supabase(file_obj, filename):
 def get_noc_signed_url(file_ref: str, expires_in: int = 300) -> str:
     if not file_ref:
         return ""
-    object_path = file_ref.strip()
-    marker = f"/object/public/{BUCKET_NAME}/"
-    if object_path.startswith("http"):
-        if marker in object_path:
-            object_path = object_path.split(marker, 1)[1].split("?", 1)[0]
+    raw_ref = unquote(str(file_ref).strip())
+    object_path = raw_ref
+
+    if raw_ref.startswith("http"):
+        for marker in (f"/object/public/{BUCKET_NAME}/", f"/object/sign/{BUCKET_NAME}/"):
+            if marker in raw_ref:
+                object_path = raw_ref.split(marker, 1)[1].split("?", 1)[0]
+                break
         else:
-            return object_path
+            return raw_ref
+
+    bucket_prefix = f"{BUCKET_NAME}/"
+    if object_path.startswith(bucket_prefix):
+        object_path = object_path[len(bucket_prefix):]
+    object_path = object_path.lstrip("/")
+
+    if not object_path:
+        return ""
+
     try:
         res = supabase_client.storage.from_(BUCKET_NAME).create_signed_url(object_path, expires_in)
         if isinstance(res, dict):
             return res.get("signedURL") or res.get("signedUrl") or ""
         return getattr(res, "signed_url", "") or getattr(res, "signedURL", "") or ""
     except Exception as err:
-        st.warning(f"Could not generate signed link: {err}")
+        st.warning(f"Could not generate signed link for '{object_path}': {err}")
         return ""
 
 def is_expired(noc_date_str, validity_str):
