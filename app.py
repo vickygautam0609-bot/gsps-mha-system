@@ -1,6 +1,5 @@
 import os
 import io
-import base64
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 import streamlit as st
@@ -12,7 +11,7 @@ from reportlab.lib.pagesizes import letter, landscape
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
-from supabase import create_client, Client
+from supabase import create_client
 
 # --- PAGE CONFIG ---
 st.set_page_config(
@@ -181,13 +180,10 @@ def hash_password(password: str) -> str:
 
 def verify_password(password: str, hashed: str) -> bool:
     try:
-        # Check if stored password is already a bcrypt hash
         if hashed.startswith('$2b$') or hashed.startswith('$2a$'):
             return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
-        # Fallback support if legacy plain-text exists in DB
         else:
             if password.strip() == hashed.strip():
-                # Auto-upgrade plaintext to secure hash on successful login
                 new_hashed = hash_password(password)
                 cursor.execute("UPDATE users SET password = %s WHERE password = %s", (new_hashed, hashed))
                 return True
@@ -435,8 +431,7 @@ def upload_file_to_supabase(file_obj, filename):
             file=file_bytes,
             file_options={"content-type": file_obj.type, "upsert": "true"}
         )
-        public_url = supabase_client.storage.from_(BUCKET_NAME).get_public_url(filename)
-        return public_url
+        return filename
     except Exception:
         try:
             supabase_client.storage.from_(BUCKET_NAME).update(
@@ -444,10 +439,29 @@ def upload_file_to_supabase(file_obj, filename):
                 file=file_obj.getvalue(),
                 file_options={"content-type": file_obj.type, "upsert": "true"}
             )
-            return supabase_client.storage.from_(BUCKET_NAME).get_public_url(filename)
+            return filename
         except Exception as err:
             st.error(f"Storage Upload Error: {err}")
             return ""
+
+def get_noc_signed_url(file_ref: str, expires_in: int = 300) -> str:
+    if not file_ref:
+        return ""
+    object_path = file_ref.strip()
+    marker = f"/object/public/{BUCKET_NAME}/"
+    if object_path.startswith("http"):
+        if marker in object_path:
+            object_path = object_path.split(marker, 1)[1].split("?", 1)[0]
+        else:
+            return object_path
+    try:
+        res = supabase_client.storage.from_(BUCKET_NAME).create_signed_url(object_path, expires_in)
+        if isinstance(res, dict):
+            return res.get("signedURL") or res.get("signedUrl") or ""
+        return getattr(res, "signed_url", "") or getattr(res, "signedURL", "") or ""
+    except Exception as err:
+        st.warning(f"Could not generate signed link: {err}")
+        return ""
 
 def is_expired(noc_date_str, validity_str):
     if not validity_str:
@@ -598,8 +612,10 @@ def render_entry_tab():
 
         remove_attachment = False
         if uploaded_file is None and active_file_path:
-            st.markdown(f'<span style="color: #1f538d; font-weight: bold; font-size: 12px;">📎 Linked NOC Document Attached in Cloud</span>', unsafe_allow_html=True)
-            st.markdown(f"[🔗 Open / Download Linked Document]({active_file_path})")
+            signed_doc_url = get_noc_signed_url(active_file_path)
+            st.markdown('<span style="color: #1f538d; font-weight: bold; font-size: 12px;">📎 Linked NOC Document Attached in Private Cloud</span>', unsafe_allow_html=True)
+            if signed_doc_url:
+                st.markdown(f"[🔗 Open / Download Linked Document (5-min link)]({signed_doc_url})")
             remove_attachment = st.checkbox("🗑️ Remove current file attachment", key="remove_attachment_chk")
 
         st.markdown("")
@@ -934,7 +950,11 @@ def render_reports_tab():
             )
             
             if noc_copy:
-                st.markdown(f"[📥 Download Attached NOC File]({noc_copy})")
+                signed_noc_url = get_noc_signed_url(noc_copy)
+                if signed_noc_url:
+                    st.markdown(f"[📥 Download Attached NOC File (5-min link)]({signed_noc_url})")
+                else:
+                    st.caption("*(Unable to generate signed link for attached file)*")
             else:
                 st.caption("*(No file attached for this NOC)*")
 
