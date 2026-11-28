@@ -108,8 +108,8 @@ st.markdown(
 @st.cache_resource
 def get_supabase_client():
     url = st.secrets["SUPABASE_URL"]
-    key = st.secrets["SUPABASE_KEY"]
-    return create_client(url, key)
+    storage_key = st.secrets.get("SUPABASE_SERVICE_ROLE_KEY") or st.secrets["SUPABASE_KEY"]
+    return create_client(url, storage_key)
 
 supabase_client = get_supabase_client()
 BUCKET_NAME = "noc_documents"
